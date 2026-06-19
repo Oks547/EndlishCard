@@ -309,7 +309,7 @@ def main():
         with tab3:
             render_delete_word_tab(words)
     else:
-        st.info("👋 Войдите, чтобы начать!")
+        st.info("👋 Привет! Давай сделаем английский твоей суперсилой!💪😎")
 
 if __name__ == "__main__":
     main()
