@@ -1,6 +1,11 @@
-import streamlit as st
-import psycopg
+import os
 import random
+
+import psycopg
+import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ===================================================
 # НАСТРОЙКА СТРАНИЦЫ
@@ -17,11 +22,11 @@ st.set_page_config(
 
 def get_db_connection():
     return psycopg.connect(
-        host="localhost",
-        port="5432",
-        dbname="postgres",
-        user="postgres",
-        password="180208"
+        host=os.getenv("DB_HOST"),
+        port=os.getenv("DB_PORT"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD")
     )
 
 def init_database():
@@ -41,6 +46,7 @@ def init_database():
             id SERIAL PRIMARY KEY,
             russian_word VARCHAR(100) NOT NULL,
             english_word VARCHAR(100) NOT NULL,
+            is_base BOOLEAN DEFAULT FALSE,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -72,8 +78,8 @@ def init_database():
 
     for russian, english in base_words:
         cur.execute("""
-            INSERT INTO words (russian_word, english_word)
-            SELECT %s, %s
+            INSERT INTO words (russian_word, english_word, is_base)
+            SELECT %s, %s, TRUE
             WHERE NOT EXISTS (
                 SELECT 1 FROM words WHERE russian_word = %s AND english_word = %s
             )
@@ -105,24 +111,26 @@ def get_user_words(user_id):
     cur = conn.cursor()
 
     cur.execute("""
-        SELECT w.id, w.russian_word, w.english_word
+        SELECT w.id, w.russian_word, w.english_word, w.is_base
         FROM words w
         LEFT JOIN user_words uw ON w.id = uw.word_id AND uw.user_id = %s
-        WHERE uw.id IS NOT NULL OR w.id <= 10
+        WHERE w.is_base =TRUE OR uw.user_id IS NOT NULL 
     """, (user_id,))
 
     words = cur.fetchall()
     cur.close()
     conn.close()
 
-    result = []
-    for word in words:
-        result.append({
-            'id': word[0],
-            'russian_word': word[1],
-            'english_word': word[2]
-        })
-    return result
+    return [
+        {
+            "id": row[0],
+            "russian_word": row[1],
+            "english_word": row[2],
+            "is_base": row[3]
+        }
+        for row in words
+    ]
+
 
 def add_personal_word(user_id, russian_word, english_word):
     try:
@@ -135,7 +143,7 @@ def add_personal_word(user_id, russian_word, english_word):
         if word:
             word_id = word[0]
         else:
-            cur.execute("INSERT INTO words (russian_word, english_word) VALUES (%s, %s) RETURNING id", (russian_word, english_word))
+            cur.execute("INSERT INTO words (russian_word, english_word, is_base) VALUES (%s, %s, FALSE) RETURNING id", (russian_word, english_word))
             word_id = cur.fetchone()[0]
 
         cur.execute("INSERT INTO user_words (user_id, word_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (user_id, word_id))
@@ -182,6 +190,7 @@ def generate_new_question(words):
     st.session_state.current_word = word
     st.session_state.answered = False
     st.session_state.feedback = None
+    st.session_state.attempt_done = False
 
     if 'try_count' not in st.session_state:
         st.session_state.try_count = 0
@@ -222,12 +231,19 @@ def render_study_tab(words):
     cols = st.columns(2)
     for i, ans in enumerate(answers):
         with cols[i % 2]:
-            if st.button(ans, key=f"btn_{word['id']}_{i}_{st.session_state.try_count}"):
+            if st.button(
+                    ans,
+                    key=f"btn_{word['id']}_{i}_{st.session_state.try_count}",
+                    disabled=st.session_state.attempt_done
+            ):
                 if ans == word['english_word']:
                     st.session_state.feedback = "✅ Правильно! Молодец!"
-                    st.session_state.answered = True
                 else:
-                    st.session_state.feedback = "❌ Неправильно! Попробуй еще раз."
+                    st.session_state.feedback = (
+                        f"❌ Неправильно!\nПравильный ответ: {word['english_word']}"
+                    )
+                st.session_state.answered = True
+                st.session_state.attempt_done = True
 
     if st.session_state.feedback:
         if "✅" in st.session_state.feedback:
@@ -262,7 +278,7 @@ def render_delete_word_tab(words):
     st.header("🗑️ Удалить слово")
 
     # Фильтруем базовые слова
-    custom_words = [w for w in words if w['id'] > 10]
+    custom_words = [w for w in words if not w["is_base"]]
 
     if not custom_words:
         st.info("У вас пока нет добавленных слов для удаления. Базовые слова удалить нельзя.")
